@@ -1,16 +1,20 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ChildNotes.Controls;
 using ChildNotes.Infrastructure;
+using ChildNotes.Models;
 using ChildNotes.Services;
+using ChildNotes.Shared.Constants;
 
 namespace ChildNotes.ViewModels;
 
 public partial class StatisticsViewModel : ViewModelBase
 {
     private readonly StatisticsService _statsService = ServiceProvider.Instance.StatisticsService;
+    private readonly RecordService _recordService = ServiceProvider.Instance.RecordService;
 
     public ObservableCollection<StatTypeOption> TypeOptions { get; } = new()
     {
@@ -66,6 +70,14 @@ public partial class StatisticsViewModel : ViewModelBase
 
     // ---- 明细面板数据 ----
     public ObservableCollection<SummaryItem> SummaryItems { get; } = new();
+
+    // ---- 成长曲线数据（固定取全部成长记录，不受统计范围影响）----
+    public ObservableCollection<GrowthChartPoint> HeightPoints { get; } = new();
+    public ObservableCollection<GrowthChartPoint> WeightPoints { get; } = new();
+    [ObservableProperty] private bool _showGrowthSection;
+    [ObservableProperty] private bool _heightChartVisible;
+    [ObservableProperty] private bool _weightChartVisible;
+    [ObservableProperty] private bool _growthEmptyVisible;
 
     // ---- 日期选择器 ----
     [ObservableProperty] private string _selectedMonth = "";   // "yyyy-MM"
@@ -137,7 +149,17 @@ public partial class StatisticsViewModel : ViewModelBase
             // 明细面板数据
             var summary = BuildSummaryItems(selectedType, aggregates);
 
-            return new Snapshot(bars, total, avg, max, calData, summary, valueList);
+            // 成长曲线：仅 growth 类型查询，数据固定为全部成长记录（与 start/end 无关）
+            List<GrowthChartPoint> heightPoints = [];
+            List<GrowthChartPoint> weightPoints = [];
+            if (selectedType == "growth")
+            {
+                ct.ThrowIfCancellationRequested();
+                var growthRecords = _recordService.GetByType(RecordType.Growth, int.MaxValue);
+                (heightPoints, weightPoints) = BuildGrowthSeries(growthRecords);
+            }
+
+            return new Snapshot(bars, total, avg, max, calData, summary, valueList, heightPoints, weightPoints);
         }, ct);
 
         ct.ThrowIfCancellationRequested();
@@ -185,6 +207,15 @@ public partial class StatisticsViewModel : ViewModelBase
         // 明细面板
         SummaryItems.Clear();
         foreach (var s in snapshot.Summary) SummaryItems.Add(s);
+
+        // 成长曲线（数据固定为全部成长记录，不受范围影响）
+        HeightPoints.ReplaceAll(snapshot.HeightPoints);
+        WeightPoints.ReplaceAll(snapshot.WeightPoints);
+        var isGrowth = selectedType == "growth";
+        ShowGrowthSection = isGrowth;
+        HeightChartVisible = isGrowth && snapshot.HeightPoints.Count > 0;
+        WeightChartVisible = isGrowth && snapshot.WeightPoints.Count > 0;
+        GrowthEmptyVisible = isGrowth && snapshot.HeightPoints.Count == 0 && snapshot.WeightPoints.Count == 0;
 
         // 柱宽：少柱时给固定宽度（0 在 Avalonia 里是 0 像素不可见，不同于小程序的 flex:1）
         BarWidth = selectedRange switch
@@ -432,6 +463,85 @@ public partial class StatisticsViewModel : ViewModelBase
         return s > 0 ? $"{m}分{s}秒" : $"{m}分钟";
     }
 
+    /// <summary>X 轴日期标签上限（超出后按去重日期序号抽稀）。</summary>
+    private const int MaxXLabels = 5;
+
+    /// <summary>构建身高 / 体重两条曲线点列（各自过滤空值，各自归一化）。</summary>
+    private static (List<GrowthChartPoint> Height, List<GrowthChartPoint> Weight) BuildGrowthSeries(
+        IEnumerable<ChildRecord> records)
+    {
+        // GetByType 按 record_time DESC 返回，这里反转为升序；同时间戳按 Id 稳定排序，避免曲线抖动
+        var ordered = records
+            .OrderBy(r => r.RecordTime)
+            .ThenBy(r => r.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var height = BuildSeries(
+            ordered.Where(r => r.HeightCm is > 0).ToList(),
+            r => (double)r.HeightCm!.Value,
+            "F1");
+        var weight = BuildSeries(
+            ordered.Where(r => r.WeightKg is > 0).ToList(),
+            r => (double)r.WeightKg!.Value,
+            "F2");
+        return (height, weight);
+    }
+
+    private static List<GrowthChartPoint> BuildSeries(
+        List<ChildRecord> source, Func<ChildRecord, double> selector, string format)
+    {
+        var n = source.Count;
+        if (n == 0) return [];
+
+        var values = source.Select(selector).ToList();
+
+        // 日期标签抽稀：按去重日期序号取模；末点强制显示；同一天只显示一次
+        var dates = source.Select(r => r.RecordTime.Date).Distinct().ToList();
+        var step = Math.Max(1, (int)Math.Ceiling(dates.Count / (double)MaxXLabels));
+        var dateIndex = new Dictionary<DateTime, int>();
+        for (int i = 0; i < dates.Count; i++) dateIndex[dates[i]] = i;
+        var shownDates = new HashSet<DateTime>();
+
+        // 数值标签：首 / 末 / 最小 / 最大
+        var marked = new HashSet<int> { 0, n - 1, IndexOfMin(values), IndexOfMax(values) };
+
+        var list = new List<GrowthChartPoint>(n);
+        for (int i = 0; i < n; i++)
+        {
+            var date = source[i].RecordTime.Date;
+            var showX = i == n - 1 || (!shownDates.Contains(date) && dateIndex[date] % step == 0);
+            if (showX) shownDates.Add(date);
+
+            list.Add(new GrowthChartPoint
+            {
+                // 按记录顺序等距（不按日期比例：记录稀疏且跨度可能数年，比例坐标会挤成竖线）
+                X = n == 1 ? 0.5 : i / (double)(n - 1),
+                Y = values[i],
+                XLabel = date.ToString("MM-dd"),
+                ValueLabel = values[i].ToString(format, CultureInfo.CurrentCulture),
+                ShowXLabel = showX,
+                ShowValueLabel = marked.Contains(i),
+            });
+        }
+        return list;
+    }
+
+    private static int IndexOfMin(List<double> values)
+    {
+        var idx = 0;
+        for (int i = 1; i < values.Count; i++)
+            if (values[i] < values[idx]) idx = i;
+        return idx;
+    }
+
+    private static int IndexOfMax(List<double> values)
+    {
+        var idx = 0;
+        for (int i = 1; i < values.Count; i++)
+            if (values[i] > values[idx]) idx = i;
+        return idx;
+    }
+
     private (DateTime start, DateTime end) GetRange()
     {
         var today = DateTime.Today;
@@ -493,7 +603,9 @@ public partial class StatisticsViewModel : ViewModelBase
         double Total, double Avg, double Max,
         (CalendarData Data, List<CalendarCellItem> Cells) CalendarResult,
         List<SummaryItem> Summary,
-        List<(DateTime Date, double Value)> Values);
+        List<(DateTime Date, double Value)> Values,
+        List<GrowthChartPoint> HeightPoints,
+        List<GrowthChartPoint> WeightPoints);
 
     private record CalendarData(bool Visible, CalendarMode Mode, string Title, string Subtitle);
 }

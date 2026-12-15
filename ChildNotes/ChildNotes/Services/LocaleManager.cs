@@ -531,6 +531,11 @@ internal sealed class LanguageResourceDictionary : ResourceDictionary
         this["Stats_Peak"] = "峰值";
         this["Stats_Trend"] = "趋势";
         this["Stats_Detail"] = "明细";
+        this["Stats_GrowthCurve"] = "成长曲线";
+        this["Stats_GrowthCurveHint"] = "全部成长记录 · 按记录顺序";
+        this["Stats_HeightCurve"] = "身高曲线";
+        this["Stats_WeightCurve"] = "体重曲线";
+        this["Stats_NoGrowthData"] = "暂无成长记录";
 
         // ===== PointsView =====
         this["Points_Title"] = "积分任务";
@@ -1292,6 +1297,11 @@ internal sealed class LanguageResourceDictionary : ResourceDictionary
         this["Stats_Peak"] = "Peak";
         this["Stats_Trend"] = "Trend";
         this["Stats_Detail"] = "Detail";
+        this["Stats_GrowthCurve"] = "Growth curves";
+        this["Stats_GrowthCurveHint"] = "All growth records · in record order";
+        this["Stats_HeightCurve"] = "Height curve";
+        this["Stats_WeightCurve"] = "Weight curve";
+        this["Stats_NoGrowthData"] = "No growth records yet";
 
         // ===== PointsView =====
         this["Points_Title"] = "Points & Tasks";

@@ -245,6 +245,52 @@
                     </StackPanel>
                 </Border>
 
+                <!--  ====== 成长曲线面板（仅 growth 类型；数据固定为全部成长记录，不受范围影响）======  -->
+                <Border Background="{StaticResource SurfaceCardBrush}" Margin="12,0,12,12" Padding="16,14"
+                        CornerRadius="{StaticResource Radius.Medium}"
+                        IsVisible="{Binding ShowGrowthSection}">
+                    <StackPanel>
+                        <TextBlock FontSize="{StaticResource FontSize.Label}" FontWeight="SemiBold"
+                                   Text="{DynamicResource Stats_GrowthCurve}"/>
+                        <TextBlock FontSize="{StaticResource FontSize.Caption}"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   Text="{DynamicResource Stats_GrowthCurveHint}" Margin="0,2,0,10"/>
+
+                        <!--  身高曲线  -->
+                        <StackPanel IsVisible="{Binding HeightChartVisible}" Margin="0,0,0,14">
+                            <TextBlock FontSize="{StaticResource FontSize.Caption}"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Text="{DynamicResource Stats_HeightCurve}" Margin="0,0,0,4"/>
+                            <controls:GrowthLineChart Points="{Binding HeightPoints}"
+                                                      LineBrush="{StaticResource GrowthBlueBrush}"
+                                                      GridLineBrush="{StaticResource SurfaceDisabledBrush}"
+                                                      AxisBrush="{StaticResource BorderDefaultBrush}"
+                                                      LabelBrush="{StaticResource TextPlaceholderBrush}"
+                                                      Unit="cm" LabelFormat="F1" Height="150"/>
+                        </StackPanel>
+
+                        <!--  体重曲线  -->
+                        <StackPanel IsVisible="{Binding WeightChartVisible}">
+                            <TextBlock FontSize="{StaticResource FontSize.Caption}"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Text="{DynamicResource Stats_WeightCurve}" Margin="0,0,0,4"/>
+                            <controls:GrowthLineChart Points="{Binding WeightPoints}"
+                                                      LineBrush="{StaticResource GrowthTealBrush}"
+                                                      GridLineBrush="{StaticResource SurfaceDisabledBrush}"
+                                                      AxisBrush="{StaticResource BorderDefaultBrush}"
+                                                      LabelBrush="{StaticResource TextPlaceholderBrush}"
+                                                      Unit="kg" LabelFormat="F2" Height="150"/>
+                        </StackPanel>
+
+                        <!--  空状态：两条曲线都无数据  -->
+                        <TextBlock IsVisible="{Binding GrowthEmptyVisible}"
+                                   Text="{DynamicResource Stats_NoGrowthData}"
+                                   FontSize="{StaticResource FontSize.Caption}"
+                                   Foreground="{StaticResource TextPlaceholderBrush}"
+                                   HorizontalAlignment="Center" Margin="0,12"/>
+                    </StackPanel>
+                </Border>
+
                 <!--  P0-3: 明细面板（对齐小程序 detail-panel）  -->
                 <Border Background="{StaticResource SurfaceCardBrush}" Margin="12,0,12,12" Padding="16,14" CornerRadius="{StaticResource Radius.Medium}">
                     <StackPanel>
