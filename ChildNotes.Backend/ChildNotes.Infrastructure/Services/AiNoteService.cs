@@ -57,7 +57,7 @@ public partial class AiNoteService : IAiNoteService
 字段说明（缺失字段使用 null，不要编造）：
 - recordType: 必填，上面列表中的值
 - recordSubType: 子类型，如 feed 的 bottle/breast/expressed；diaper 的 wet/dirty/both/dry；supplement 的 medicine/nutrition；activity 的 play/outdoor/exercise
-- time: 时间，默认 "HH:mm" 格式；若用户提到"昨晚/昨天/前天/大前天"等相对日期词，必须用完整 "yyyy-MM-dd HH:mm" 格式（基于当前日期偏移）。未提及时间则使用 null（后端将取当前时间）
+- time: 时间，默认 "HH:mm" 格式；若用户提到"昨晚/昨天/前天/大前天"等相对日期词，或"11月28日""11月28号""2026-11-28"等绝对日期，必须用完整 "yyyy-MM-dd HH:mm" 格式（相对日期基于当前日期偏移；绝对日期按用户所说日期，年份未提及则取最近的过去日期）。未提及时间则使用 null（后端将取当前时间）
 - amount: 数值型，单位 ml（用于 feed 瓶喂、pump 总量等）
 - duration: 数值型，单位分钟（用于 sleep、activity）
 - startTime: sleep/activity 专用，开始时间，格式同 time；若只提到一个时间点则同时填 startTime 和 time
@@ -146,6 +146,10 @@ public partial class AiNoteService : IAiNoteService
 - 相对日期词：含"昨晚/昨天/昨夜"则日期为今天-1；"前天"为今天-2；"大前天"为今天-3。此时 time 必须用 "yyyy-MM-dd HH:mm" 完整格式
   示例：若今天 2026-07-11，用户说"昨晚8:05吃了50ml奶粉" → time="2026-07-10 20:05"
   示例：若今天 2026-07-11，用户说"前天下午3点睡觉" → time="2026-07-09 15:00"
+- 绝对日期：用户说出"X月Y日/X月Y号/yyyy-MM-dd"等具体日期时，time 必须用 "yyyy-MM-dd HH:mm" 完整格式，日期严格按用户所说；未提年份时取最近的过去日期（日期晚于今天则取去年）
+  示例：若今天 2026-12-01，用户说"11月28日11:40给ad" → time="2026-11-28 11:40"（绝不能只返回 "11:40"，否则会被落到今天）
+  示例：若今天 2026-12-01，用户说"12月25日8点吃了奶" → time="2025-12-25 08:00"（12月25日晚于今天，取去年）
+  此时不要再按"取最近过去时刻"规则改动小时数：用户已给出明确日期，小时按原文照填
 - 当前日期时间：{NowText}
 """;
 

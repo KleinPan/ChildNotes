@@ -48,6 +48,14 @@ public static class AiNoteRuleParser
     private static readonly Regex MlAmountRegex =
         new(@"(\d+)\s*(?:ml|毫升|mL)", RegexOptions.Compiled);
 
+    // 绝对日期正则：支持 "11月28日/11月28号"（年份推断）与 "2026-11-28/2026/11/28"（带年份）。
+    // 不支持不带年份的 "11/28"、"11-28"：易与分数（1/2片）、区间（1-2勺）混淆。
+    private static readonly Regex AbsoluteMonthDayRegex =
+        new(@"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})(?!\d)\s*[日号]?", RegexOptions.Compiled);
+
+    private static readonly Regex AbsoluteFullDateRegex =
+        new(@"(?<!\d)(\d{4})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{1,2})(?!\d)", RegexOptions.Compiled);
+
     // ===== 辅食关键词/单位 =====
 
     private static readonly string[] CompFoodKeywords = { "泥", "粥", "稀饭", "米粉", "面条", "辅食", "蛋黄", "肉泥", "果泥", "肝粉", "核桃油", "油", "香蕉", "苹果", "梨", "南瓜", "红薯", "土豆", "胡萝卜", "西兰花", "猪肉", "牛肉", "鸡肉", "鱼肉", "虾", "蛋黄", "蛋白", "鸡蛋", "蛋羹", "羹", "米饭", "馒头", "包子", "饺子", "馄饨", "汤", "糊", "糕", "饼", "菠菜", "猪肝" };
@@ -766,10 +774,15 @@ public static class AiNoteRuleParser
         };
     }
 
-    /// <summary>从文本中提取药品/营养品名称（去掉时间、时段词、剂量、动作词）。</summary>
+    /// <summary>从文本中提取药品/营养品名称（去掉日期、时间、时段词、剂量、动作词）。</summary>
     private static string? ExtractSupplementName(string text)
     {
         var s = text;
+        // 去掉绝对日期（"11月28日/11月28号/2026-11-28/2026/11/28"），避免日期混入名称
+        s = AbsoluteFullDateRegex.Replace(s, "");
+        s = AbsoluteMonthDayRegex.Replace(s, "");
+        // 去掉相对日期词（"大前天/前天/昨天/昨晚/昨夜"）
+        s = Regex.Replace(s, @"大前天|前天|昨天|昨晚|昨夜", "");
         // 去掉时间（含"8:17"、"8点17"等）
         s = TimeRegex.Replace(s, "");
         // 去掉时段词（"早上/早晨/上午/中午/下午/傍晚/晚上/夜里/夜间/半夜"）
@@ -807,6 +820,11 @@ public static class AiNoteRuleParser
             var mm = ParseMinuteGroup(m.Groups[2]);
             if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
 
+            var n = now ?? DateTime.Now;
+            // 原文已给出显式日期（"昨天/前天"或"11月28日"）时不再做"取最近过去时刻"推断：
+            // 候选时刻应落在用户指定的那一天，用今天做基准会把小时推到错误时刻
+            bool hasExplicitDate = HasExplicitDate(text, n);
+
             // 处理 12 小时制表述：
             // 1) 显式 PM 时段词（下午/晚上/傍晚/夜里/夜晚）+ 1~11 点 → +12
             // 2) 显式 AM 时段词（上午/早上/凌晨/清晨）→ 保持 AM
@@ -819,12 +837,11 @@ public static class AiNoteRuleParser
                 {
                     hh += 12;
                 }
-                else if (!isExplicitAm)
+                else if (!isExplicitAm && !hasExplicitDate)
                 {
                     // 无显式时段词：取最近的过去时刻
                     // 候选 AM 时刻 = today hh:mm；候选 PM 时刻 = today (hh+12):mm
                     // 选择 <= 当前时间且最近的；若都 > 当前时间（罕见，如当前 1:00 输入"2点"），取 AM
-                    var n = now ?? DateTime.Now;
                     var amCandidate = new DateTime(n.Year, n.Month, n.Day, hh, mm, 0);
                     var pmCandidate = new DateTime(n.Year, n.Month, n.Day, hh + 12, mm, 0);
                     if (pmCandidate <= n && (amCandidate > n || pmCandidate > amCandidate))
@@ -838,7 +855,10 @@ public static class AiNoteRuleParser
             // 相对日期词：返回完整日期时间，避免 NormalizeTime 用 DateTime.Today 拼成今天
             var dateOffset = GetRelativeDateOffset(text);
             if (dateOffset.HasValue)
-                return (now ?? DateTime.Now).Date.AddDays(dateOffset.Value).ToString("yyyy-MM-dd ") + hhMm;
+                return n.Date.AddDays(dateOffset.Value).ToString("yyyy-MM-dd ") + hhMm;
+            // 绝对日期（如"11月28日11:40"）：同样返回完整日期时间，避免落到今天
+            if (TryExtractAbsoluteDate(text, n, out var absDate))
+                return absDate.ToString("yyyy-MM-dd ") + hhMm;
             return hhMm;
         }
         return null;
@@ -859,6 +879,50 @@ public static class AiNoteRuleParser
             return -2;
         return null;
     }
+
+    /// <summary>
+    /// 从文本中提取绝对日期（"11月28日"/"11月28号"/"2026-11-28"/"2026/11/28"）。
+    /// 未提年份时默认取今年；若日期晚于今天则取去年（跨年补记，如 12 月说"12月25日"）。
+    /// </summary>
+    private static bool TryExtractAbsoluteDate(string text, DateTime now, out DateTime date)
+    {
+        date = default;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        // 带年份的完整日期：2026-11-28 / 2026/11/28
+        var full = AbsoluteFullDateRegex.Match(text);
+        if (full.Success)
+        {
+            if (!int.TryParse(full.Groups[1].Value, out var y)
+                || !int.TryParse(full.Groups[2].Value, out var mo)
+                || !int.TryParse(full.Groups[3].Value, out var d)) return false;
+            if (mo < 1 || mo > 12 || d < 1 || d > DateTime.DaysInMonth(y, mo)) return false;
+            date = new DateTime(y, mo, d);
+            return true;
+        }
+
+        // 月日形式：11月28日 / 11月28号（年份推断）
+        var md = AbsoluteMonthDayRegex.Match(text);
+        if (!md.Success) return false;
+        if (!int.TryParse(md.Groups[1].Value, out var month)
+            || !int.TryParse(md.Groups[2].Value, out var day)) return false;
+        if (month < 1 || month > 12) return false;
+        var year = now.Year;
+        if (day < 1 || day > DateTime.DaysInMonth(year, month)) return false;
+        var candidate = new DateTime(year, month, day);
+        // 日期晚于今天 → 取去年（跨年补记场景）
+        if (candidate.Date > now.Date) candidate = candidate.AddYears(-1);
+        date = candidate;
+        return true;
+    }
+
+    /// <summary>文本是否含显式日期（相对日期词"昨天/前天"或绝对日期"11月28日"）。</summary>
+    private static bool HasExplicitDate(string text, DateTime now)
+        => GetRelativeDateOffset(text).HasValue || TryExtractAbsoluteDate(text, now, out _);
+
+    /// <summary>时间字符串是否已含日期部分（如 "2026-11-28 11:40"）。</summary>
+    private static bool HasDatePart(string time)
+        => AbsoluteFullDateRegex.IsMatch(time) || AbsoluteMonthDayRegex.IsMatch(time);
 
     /// <summary>计算"X点Y睡到A点B"格式睡眠时长（分钟）。支持 12 小时制跨午/跨日。</summary>
     private static int? TryCalcSleepDuration(string text)
@@ -1017,6 +1081,9 @@ public static class AiNoteRuleParser
     /// - 计算 AM 候选（hh:mm）和 PM 候选（hh+12:mm）
     /// - 选 &lt;= 当前时间且最近的；都 > 当前时间则取 AM
     /// 这样可以修正 LLM 不遵守 prompt 规则导致的时间推断错误。
+    /// 原文含显式日期（"昨天/前天"等相对日期词或"11月28日"等绝对日期）时原样返回：
+    /// LLM 返回的日期即用户指定日期，不能用今天重建（会把"11月28日11:40"改成今天 11:40），
+    /// 也不应再做 AM/PM 推断（会把 11:40 误推成 23:40）。
     /// </summary>
     public static string NormalizeAmbiguousTime(string llmTime, string originalText, string format = "yyyy-MM-dd HH:mm", DateTime? now = null)
     {
@@ -1024,6 +1091,9 @@ public static class AiNoteRuleParser
         bool isExplicitPm = originalText.Contains("晚上") || originalText.Contains("下午") || originalText.Contains("傍晚") || originalText.Contains("夜里") || originalText.Contains("夜晚");
         bool isExplicitAm = originalText.Contains("上午") || originalText.Contains("早上") || originalText.Contains("凌晨") || originalText.Contains("清晨");
         if (isExplicitPm || isExplicitAm) return llmTime;
+
+        // 原始输入含显式日期：保留 LLM 返回的日期与时刻，不干预
+        if (HasExplicitDate(originalText, now ?? DateTime.Now)) return llmTime;
 
         // 从原始输入提取用户实际说的小时数，判断是否为 24 小时制表述（13~23点）
         var timeMatch = TimeRegex.Match(originalText);
@@ -1079,10 +1149,19 @@ public static class AiNoteRuleParser
     public static void NormalizeTimeFields(List<AiNoteParseItem> items, string originalText, DateTime? now = null)
     {
         if (items is null || items.Count == 0) return;
+        var n = now ?? DateTime.Now;
         foreach (var it in items)
         {
             if (string.IsNullOrEmpty(it.Time)) continue;
+            var hadDate = HasDatePart(it.Time);
             var normalized = NormalizeTime(it.Time, "yyyy-MM-dd HH:mm");
+            // 绝对日期兜底：原文含"11月28日"等绝对日期、但 LLM 只返回了 "HH:mm" 时，
+            // 用解析出的日期替换 NormalizeTime 补的今天，避免记录落到今天
+            if (!hadDate && TryExtractAbsoluteDate(originalText, n, out var absDate)
+                && DateTime.TryParse(normalized, out var normDt))
+            {
+                normalized = absDate.Date.Add(normDt.TimeOfDay).ToString("yyyy-MM-dd HH:mm");
+            }
             it.Time = NormalizeAmbiguousTime(normalized, originalText, "yyyy-MM-dd HH:mm", now);
         }
     }
