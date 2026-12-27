@@ -10,7 +10,7 @@ namespace ChildNotes.Services;
 public static class ServerEndpoints
 {
     /// <summary>默认主服务器地址（sync_config 中未配置时回退使用）。</summary>
-    public const string DefaultPrimary = "https://api.childnotes.example.com";
+    public const string DefaultPrimary = "https://childnotes.hacloud.asia";
 
     /// <summary>
     /// 备用服务器地址（可为空；网络/主服务器故障时自动切换）。
