@@ -68,6 +68,12 @@ public class AiNoteParseTests
     [InlineData("喝了110", RecordType.Feed, FeedType.Bottle, 110)]
     [InlineData("3点喝了90", RecordType.Feed, FeedType.Bottle, 90)]
     [InlineData("喝100", RecordType.Feed, FeedType.Bottle, 100)]
+    // "吃奶/喝奶 + 纯数字"（原 bug：被兜底成 activity）
+    [InlineData("喝了奶110", RecordType.Feed, FeedType.Bottle, 110)]
+    [InlineData("吃奶120", RecordType.Feed, FeedType.Bottle, 120)]
+    [InlineData("吃奶，120", RecordType.Feed, FeedType.Bottle, 120)]
+    [InlineData("19:30吃奶，120", RecordType.Feed, FeedType.Bottle, 120)]
+    [InlineData("喝母乳，90", RecordType.Feed, FeedType.Bottle, 90)]
     public void RuleParse_FeedBottle_DetectsAmount(string text, string expectedType, string expectedSub, int expectedAmount)
     {
         var svc = NewServiceWithFailingAi();
@@ -76,6 +82,19 @@ public class AiNoteParseTests
         Assert.Equal(expectedType, parsed.RecordType);
         Assert.Equal(expectedSub, parsed.RecordSubType);
         Assert.Equal(expectedAmount, parsed.Amount);
+    }
+
+    [Fact]
+    public void RuleParse_BareMilkAmountAfterComma_KeepsTimeAndAmount()
+    {
+        // "19:30吃奶，120"：逗号切分后奶量段不应丢失时间，且无单位纯数字应识别为瓶喂
+        var svc = NewServiceWithFailingAi();
+        var items = svc.ParseByRulesMulti("19:30吃奶，120", new DateTime(2026, 12, 27, 21, 0, 0));
+        var parsed = Assert.Single(items);
+        Assert.Equal(RecordType.Feed, parsed.RecordType);
+        Assert.Equal(FeedType.Bottle, parsed.RecordSubType);
+        Assert.Equal(120, parsed.Amount);
+        Assert.Equal("19:30", parsed.Time);
     }
 
     [Theory]

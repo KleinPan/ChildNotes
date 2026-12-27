@@ -20,10 +20,12 @@ public static class AiNoteRuleParser
     /// <summary>
     /// 纯数字喂奶：用户省略单位（如"喝了110"、"吃了120"、"3点喝了90"）。
     /// 育儿语境下"喝/吃+数字"默认指奶量 ml。限 2-3 位（10-999）避免误匹配。
+    /// 兼容"喝/吃 + 奶类词 + 数字"写法（如"吃奶120"、"喝了奶粉120"），
+    /// 以及动词与数字间夹逗号的写法（如"吃奶，120"，逗号切分后回退整句解析时命中）。
     /// 否定前瞻排除紧跟其他单位词的情况（虽带单位的已由 FeedAmountRegex 先匹配，此处保险）。
     /// </summary>
     private static readonly Regex FeedBareAmountRegex =
-        new(@"[喝吃][了]?\s*(\d{2,3})(?!\s*(?:ml|毫升|mL|克|g|个|勺|碗|包|粒|滴|片|丸|度|℃))", RegexOptions.Compiled);
+        new(@"[喝吃][了]?\s*(?:奶粉|母乳|奶)?\s*[，,、]?\s*(\d{2,3})(?!\s*(?:ml|毫升|mL|克|g|个|勺|碗|包|粒|滴|片|丸|度|℃))", RegexOptions.Compiled);
 
     private static readonly Regex BreastRegex =
         new(@"(?:左|left)\s*(\d+)\s*(?:分|min|分钟)?.*?(?:右|right)\s*(\d+)\s*(?:分|min|分钟)?", RegexOptions.Compiled);
@@ -139,6 +141,10 @@ public static class AiNoteRuleParser
         if (segments.Count == 0)
             return new List<AiNoteParseItem> { Parse(text, now) };
 
+        // 合并"喂奶动词段 + 紧随其后的纯奶量段"（如"19:30吃奶，120"），
+        // 否则奶量被逗号切到独立段：既丢失时间，无单位时也无法识别为 feed。
+        segments = MergeMilkAmountSegments(segments);
+
         var results = new List<AiNoteParseItem>(segments.Count);
         // 追踪前一段睡眠的 EndTime，用于"睡到X点，喝了奶"模式的时间继承：
         // 后续 Feed/Water/Supplement 段若无显式时间，则用睡眠结束时间作为记录时间
@@ -205,6 +211,46 @@ public static class AiNoteRuleParser
         if (results.Count == 0)
             results.Add(Parse(text, now));
         return results;
+    }
+
+    /// <summary>
+    /// 合并"喂奶动词段 + 紧随其后的纯奶量段"。
+    /// NoteSplitter 会按逗号切分，"19:30吃奶，120" 被切成两段后，奶量段既丢失时间，
+    /// 无单位时也无法识别为 feed。仅在前一段含"吃/喝"且以奶类词结尾、
+    /// 后一段恰为 2~3 位纯数字（可带 ml/毫升）时合并，避免误伤其他场景。
+    /// </summary>
+    private static List<string> MergeMilkAmountSegments(List<string> segments)
+    {
+        if (segments.Count < 2) return segments;
+
+        var merged = new List<string>(segments.Count);
+        foreach (var seg in segments)
+        {
+            if (merged.Count > 0
+                && IsBareMilkAmountSegment(seg)
+                && IsMilkVerbEndingSegment(merged[^1]))
+            {
+                merged[^1] += seg;
+            }
+            else
+            {
+                merged.Add(seg);
+            }
+        }
+        return merged;
+    }
+
+    /// <summary>判断是否为纯奶量段（2~3 位数字，可带 ml/毫升 单位）。</summary>
+    private static bool IsBareMilkAmountSegment(string seg)
+        => Regex.IsMatch(seg, @"^\d{2,3}\s*(?:ml|毫升|mL)?$");
+
+    /// <summary>判断是否为以奶类词结尾的喂奶动词段（如"19:30吃奶"、"喝了奶粉"）。</summary>
+    private static bool IsMilkVerbEndingSegment(string seg)
+    {
+        var s = seg.TrimEnd();
+        if (!s.Contains('吃') && !s.Contains('喝'))
+            return false;
+        return s.EndsWith("奶") || s.EndsWith("奶粉") || s.EndsWith("母乳");
     }
 
     /// <summary>
