@@ -131,7 +131,7 @@ public sealed class UploadService
             var fileName = $"img_{DateTime.Now:yyyyMMddHHmmss}_{Guid.NewGuid():N}.jpg";
             var fullPath = Path.Combine(_storageRoot, fileName);
             using var fs = File.Create(fullPath);
-            scaled.Save(fs, quality);
+            scaled.Save(fs, new JpegBitmapEncoderOptions { Quality = quality });
             return fullPath;
         }
         finally

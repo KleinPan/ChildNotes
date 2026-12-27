@@ -6,21 +6,24 @@
   <ItemGroup>
     <!-- Avalonia packages -->
     <!-- Important: keep version in sync! -->
-    <!-- 2026-08-11: 从 12.1.1 回退到 12.0.5，排查 Android 端切到"我的"页/签到卡死 ANR 问题。
-         12.1.x 在 Android 上可能引入了渲染层/HttpClient 集成的行为变化。 -->
-    <PackageVersion Include="Avalonia" Version="12.0.5" />
-    <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.0.5" />
+    <!-- 2026-08-11: 曾从 12.1.1 回退到 12.0.5（Android 端切到"我的"页/签到卡死 ANR）。
+         2026-12-15: 升级到 12.2.1。该 ANR 的根因判定为 UI 线程阻塞 I/O（已用 Task.Run 修复），
+         本次升级需重点回归"我的"页切换 + 立即签到路径。 -->
+    <PackageVersion Include="Avalonia" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.2.1" />
     <PackageVersion Include="AvaloniaUI.DiagnosticsSupport" Version="2.2.3" />
-    <PackageVersion Include="Avalonia.Desktop" Version="12.0.5" />
-    <PackageVersion Include="Avalonia.iOS" Version="12.0.5" />
-    <PackageVersion Include="Avalonia.Android" Version="12.0.5" />
-    <PackageVersion Include="Avalonia.Headless" Version="12.0.5" />
-    <PackageVersion Include="Avalonia.Skia" Version="12.0.5" />
-    <PackageVersion Include="Avalonia.HarfBuzz" Version="12.0.5" />
+    <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.iOS" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Android" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Headless" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Skia" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.HarfBuzz" Version="12.2.1" />
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageVersion Include="Keincheck" Version="0.12.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.10" />
-    <PackageVersion Include="Semi.Avalonia" Version="12.0.3" />
+    <!-- Semi 主题：12.0.3 面向 Avalonia 12.0.x 构建；12.1.0.2 声明 Avalonia>=12.1.0（无上限），
+         是当前唯一可与 Avalonia 12.2.x 共存的稳定版（12.2.0-beta* 为预发布且含 token 键类破坏性变更）。 -->
+    <PackageVersion Include="Semi.Avalonia" Version="12.1.0.2" />
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <!-- System.Security.Cryptography.ProtectedData：Windows DPAPI（仅 Windows）。
          用于 DpapiSecureStorage 加密 AccessToken/RefreshToken 文件内容。
