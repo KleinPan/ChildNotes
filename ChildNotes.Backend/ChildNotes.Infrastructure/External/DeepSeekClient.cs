@@ -89,7 +89,7 @@ public class DeepSeekClient
             temperature = _opt.Temperature,
             max_tokens = _opt.MaxTokens,
             stream = false,
-            // thinking 必须显式声明：1xm 的 v4 系列模型缺省该参数时默认开启思考（慢且耗 token），
+            // thinking 必须显式声明：部分渠道的 v4 系列模型缺省该参数时默认开启思考（慢且耗 token），
             // 因此关闭时也要发送 {"type":"disabled"}，不能省略字段
             thinking = _opt.ThinkingEnabled
                 ? (object)new { type = "enabled", reasoning_effort = _opt.ReasoningEffort }
