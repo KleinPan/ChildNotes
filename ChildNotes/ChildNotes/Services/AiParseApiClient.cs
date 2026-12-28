@@ -45,7 +45,7 @@ public sealed class AiParseApiClient : BaseApiClient
         // 导致后端业务错误（AI 次数用尽等）的 msg/code 丢失，最终统一抛"后端服务不可用"。
         using var resp = await SendWithErrorAsync(_cfgRepo, HttpMethod.Post, path, body, ct);
         if (resp is null)
-            throw new AiNoteApiException("后端服务不可用，请检查同步服务器配置或网络连接", null);
+            throw new AiNoteApiException("后端服务不可用，请检查同步服务器配置或网络连接", null, LastRefreshFailure);
         if (!resp.IsSuccessStatusCode)
         {
             var (msg, code) = await ReadErrorAsync(resp, ct);
@@ -78,8 +78,12 @@ public sealed class AiNoteApiException : Exception
     /// <summary>是否为积分不足错误（免费次数用尽后选择积分抵扣，但积分余额不够）。</summary>
     public bool IsInsufficientPoints => ErrorCode == "INSUFFICIENT_POINTS";
 
-    public AiNoteApiException(string message, string? errorCode) : base(message)
+    /// <summary>请求未发出时（响应为 null）的 token 续期失败原因；其他错误为 <see cref="RefreshFailureKind.None"/>。</summary>
+    public RefreshFailureKind RefreshFailure { get; }
+
+    public AiNoteApiException(string message, string? errorCode, RefreshFailureKind refreshFailure = RefreshFailureKind.None) : base(message)
     {
         ErrorCode = errorCode;
+        RefreshFailure = refreshFailure;
     }
 }

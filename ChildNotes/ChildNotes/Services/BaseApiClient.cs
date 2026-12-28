@@ -26,6 +26,12 @@ public abstract class BaseApiClient
     protected static readonly JsonSerializerOptions JsonOpts = ApiEnvelope.JsonOpts;
 
     /// <summary>
+    /// 本次请求中 token 获取/续期失败的原因（由 SendWithAuthAsync 写入；请求正常发出时为 None）。
+    /// 供派生客户端在响应为 null 时区分"网络不可达"与"登录失效"，透传给上层降级原因。
+    /// </summary>
+    protected RefreshFailureKind LastRefreshFailure { get; private set; } = RefreshFailureKind.None;
+
+    /// <summary>
     /// 使用 SecureStorage 中的 AccessToken 发送请求。
     /// 401 时自动尝试 RefreshToken Rotation；仍失败则返回 null（登录态已清空，业务数据保留）。
     /// </summary>
@@ -62,10 +68,12 @@ public abstract class BaseApiClient
             ? ServerEndpoints.Primary
             : cfg.ServerUrl!;
 
-        var token = await GetUsableAccessTokenAsync(ct);
+        LastRefreshFailure = RefreshFailureKind.None;
+        var (token, tokenFailure) = await GetUsableAccessTokenWithReasonAsync(ct);
         if (string.IsNullOrEmpty(token))
         {
-            DevLogger.Log(GetType().Name, $"{method} {path}: token 缺失且 Refresh 失败");
+            LastRefreshFailure = tokenFailure;
+            DevLogger.Log(GetType().Name, $"{method} {path}: token 缺失且 Refresh 失败（{tokenFailure}）");
             return null;
         }
 
@@ -74,10 +82,15 @@ public abstract class BaseApiClient
         var auth = ServiceProvider.Instance.AuthService;
         if (resp is null && string.IsNullOrEmpty(await auth.GetAccessTokenAsync(ct)))
         {
-            var newToken = await auth.RefreshAccessTokenAsync(ct);
+            var (newToken, refreshFailure) = await auth.RefreshAccessTokenWithReasonAsync(ct);
             if (!string.IsNullOrEmpty(newToken))
             {
                 resp = await SendCoreAsync(serverUrl, newToken, method, path, body, ct, swallowNonSuccess, extraHeaders);
+            }
+            else
+            {
+                LastRefreshFailure = refreshFailure;
+                DevLogger.Log(GetType().Name, $"{method} {path}: 401 后 Refresh 失败（{refreshFailure}）");
             }
         }
         return resp;
@@ -88,12 +101,18 @@ public abstract class BaseApiClient
     /// BaseApiClient 发送路径与 UploadService 共享（收口第三份手写 token 获取）。
     /// </summary>
     internal static async Task<string?> GetUsableAccessTokenAsync(CancellationToken ct)
+        => (await GetUsableAccessTokenWithReasonAsync(ct)).Token;
+
+    /// <summary>
+    /// 同 <see cref="GetUsableAccessTokenAsync"/>，额外返回失败原因分类（供调用方区分网络不可达与登录失效）。
+    /// </summary>
+    internal static async Task<(string? Token, RefreshFailureKind Failure)> GetUsableAccessTokenWithReasonAsync(CancellationToken ct)
     {
         var auth = ServiceProvider.Instance.AuthService;
         var token = await auth.GetAccessTokenAsync(ct);
         if (!string.IsNullOrWhiteSpace(token) && !IsJwtExpired(token))
-            return token;
-        return await auth.RefreshAccessTokenAsync(ct);
+            return (token, RefreshFailureKind.None);
+        return await auth.RefreshAccessTokenWithReasonAsync(ct);
     }
 
     /// <summary>

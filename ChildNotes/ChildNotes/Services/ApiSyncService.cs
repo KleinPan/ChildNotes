@@ -136,11 +136,17 @@ public sealed class ApiSyncService : BaseApiClient
             }
 
             // 1. 确保有可用 AccessToken，缺失则尝试 RefreshToken 续期（v5：不再用户名密码登录）
-            var token = await EnsureTokenAsync(cfg, serverUrl, ct);
+            var (token, refreshFailure) = await EnsureTokenAsync(cfg, serverUrl, ct);
             // 诊断日志：记录 token 前 8 字符，方便排查"登录失效"问题（仅前缀，无安全风险；ReleaseLogger 自动脱敏）
             DevLogger.Log("Sync", $"Token acquired: {token?.Substring(0, Math.Min(8, token?.Length ?? 0))}...");
             if (token is null)
+            {
+                // 区分网络不可达与登录过期：网络/服务端瞬时失败时 RefreshToken 仍保留，
+                // 恢复后会自动续期，不应提示用户重新登录
+                if (refreshFailure is RefreshFailureKind.NetworkError or RefreshFailureKind.ServerError or RefreshFailureKind.NotConfigured)
+                    return Finish(false, "网络异常，无法连接服务器，已保持离线模式，稍后自动重试", cfg, SyncErrorKind.Network);
                 return Finish(false, "登录已失效，请重新邮箱验证码登录", cfg, SyncErrorKind.Auth);
+            }
 
             // 2. Pull：以 last_sync_at 为起点分页拉取远端增量（带重试与切备用地址）
             //    大数据量首次同步时通过分页避免单次响应过大、避免中途失败丢失全部进度。
@@ -603,7 +609,7 @@ public sealed class ApiSyncService : BaseApiClient
         }
     }
 
-    private async Task<string?> EnsureTokenAsync(SyncConfig cfg, string serverUrl, CancellationToken ct)
+    private async Task<(string? Token, RefreshFailureKind Failure)> EnsureTokenAsync(SyncConfig cfg, string serverUrl, CancellationToken ct)
     {
         // v5 重构：登录态由 CloudUserId 标识，Token 从 SecureStorage 读取。
         // SyncAsync 入口已检查 CloudUserId 非空，这里只负责获取可用 AccessToken。
@@ -616,23 +622,31 @@ public sealed class ApiSyncService : BaseApiClient
             // IsJwtExpired 已上移到 BaseApiClient 共享（所有客户端 token 获取统一预检）。
             if (!IsJwtExpired(token))
             {
-                return token;
+                return (token, RefreshFailureKind.None);
             }
             DevLogger.Log("Sync", "EnsureToken: AccessToken JWT exp 已过期，主动 refresh");
         }
 
         // AccessToken 缺失或过期：尝试用 RefreshToken 续期（Rotation）
-        var refreshed = await auth.RefreshAccessTokenAsync(ct);
+        var (refreshed, failure) = await auth.RefreshAccessTokenWithReasonAsync(ct);
         if (!string.IsNullOrEmpty(refreshed))
         {
             DevLogger.Log("Sync", "EnsureToken: AccessToken refreshed");
-            return refreshed;
+            return (refreshed, RefreshFailureKind.None);
         }
 
-        // RefreshToken 也失效：停止同步，但保留 CloudUserId 和所有 SQLite 业务数据。
-        // 用户需在 UI 上重新邮箱登录（不删除业务数据，登录后可继续同步）。
-        DevLogger.Log("Sync", "EnsureToken: AccessToken 和 RefreshToken 均失效，需重新登录");
-        return null;
+        // 网络/服务端瞬时失败：RefreshToken 仍保留在 SecureStorage，网络恢复后会自动续期，
+        // 不能按"登录失效"处理（否则弱网时误导用户重新登录）
+        if (failure is RefreshFailureKind.NetworkError or RefreshFailureKind.ServerError or RefreshFailureKind.NotConfigured)
+        {
+            DevLogger.Log("Sync", $"EnsureToken: Token 续期失败（{failure}），网络或服务暂时不可用，稍后自动重试");
+            return (null, failure);
+        }
+
+        // RefreshToken 缺失或被服务端明确拒绝（401/403，已软登出）：停止同步，
+        // 但保留 CloudUserId 和所有 SQLite 业务数据，用户需在 UI 上重新邮箱登录。
+        DevLogger.Log("Sync", $"EnsureToken: AccessToken 和 RefreshToken 均失效（{failure}），需重新登录");
+        return (null, failure);
     }
 
     private async Task<SyncPullResponse?> PullWithRetryAsync(string serverUrl, string token, DateTime since, int limit, SyncCursor? cursor, CancellationToken ct)

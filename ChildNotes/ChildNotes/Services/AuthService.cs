@@ -9,6 +9,26 @@ using ChildNotes.Services.Storage;
 namespace ChildNotes.Services;
 
 /// <summary>
+/// RefreshAccessToken 失败原因分类：供调用方区分"网络不可达（可稍后自动重试）"
+/// 与"登录已失效（需重新登录）"。
+/// </summary>
+public enum RefreshFailureKind
+{
+    /// <summary>未失败（刷新成功或复用并发刷新结果）。</summary>
+    None,
+    /// <summary>未配置服务器地址。</summary>
+    NotConfigured,
+    /// <summary>本地没有 RefreshToken（未登录或已被清除）。</summary>
+    NoRefreshToken,
+    /// <summary>服务端 401/403 明确拒绝（已撤销/过期），已执行软登出。</summary>
+    ServerRejected,
+    /// <summary>服务端非 401/403 失败或响应异常（5xx/网关/缺少 accessToken），登录态保留。</summary>
+    ServerError,
+    /// <summary>网络层异常（DNS/连接失败/TLS/超时），请求未完成，登录态保留。</summary>
+    NetworkError,
+}
+
+/// <summary>
 /// 邮箱验证码认证服务（客户端）。
 ///
 /// 重构后（v5 schema）：
@@ -449,22 +469,31 @@ public sealed class AuthService
     /// 用 RefreshToken 换取新的 AccessToken + RefreshToken（Rotation）。
     /// 旧 RefreshToken 在服务端已撤销；新 Token 写入 SecureStorage。
     /// 失败返回 null，调用方应提示用户重新邮箱登录（不删除业务数据）。
+    /// 需要区分"网络不可达"与"登录已失效"的调用方使用 <see cref="RefreshAccessTokenWithReasonAsync"/>。
     ///
     /// 并发安全：通过 _refreshLock 串行化，同一时刻只有一个 refresh 请求在飞。
     /// 并发调用方中第一个完成 Rotation；后续请求进锁后重读 RefreshToken 发现已变化，
     /// 直接复用新 AccessToken，不再发请求（旧 Token 已被撤销，重发必 401 → 误软登出）。
     /// </summary>
     public async Task<string?> RefreshAccessTokenAsync(CancellationToken ct = default)
+        => (await RefreshAccessTokenWithReasonAsync(ct)).Token;
+
+    /// <summary>
+    /// 与 <see cref="RefreshAccessTokenAsync"/> 行为完全一致，额外返回失败原因分类。
+    /// 用于区分"网络不可达（登录态保留，稍后自动重试）"与"登录已失效（需重新登录）"，
+    /// 避免弱网时把网络失败误报为登录失效。
+    /// </summary>
+    public async Task<(string? Token, RefreshFailureKind Failure)> RefreshAccessTokenWithReasonAsync(CancellationToken ct = default)
     {
         var cfg = _cfgRepo.Get();
         var serverUrl = ResolveServerUrl(cfg.ServerUrl);
-        if (serverUrl is null) return null;
+        if (serverUrl is null) return (null, RefreshFailureKind.NotConfigured);
 
         var refreshTokenOnEntry = await _secureStorage.GetAsync(SecureStorageKeys.RefreshToken, ct);
         if (string.IsNullOrEmpty(refreshTokenOnEntry))
         {
             DevLogger.Log("Auth", "Refresh: RefreshToken 缺失");
-            return null;
+            return (null, RefreshFailureKind.NoRefreshToken);
         }
 
         try
@@ -473,7 +502,7 @@ public sealed class AuthService
         }
         catch (OperationCanceledException)
         {
-            return null; // 等锁期间调用方取消，与"请求失败返回 null"语义一致
+            return (null, RefreshFailureKind.NetworkError); // 等锁期间调用方取消，与"请求失败返回 null"语义一致
         }
         try
         {
@@ -482,7 +511,7 @@ public sealed class AuthService
             if (string.IsNullOrEmpty(refreshToken))
             {
                 DevLogger.Log("Auth", "Refresh: RefreshToken 缺失（等待锁期间被清除）");
-                return null;
+                return (null, RefreshFailureKind.NoRefreshToken);
             }
             if (!string.Equals(refreshToken, refreshTokenOnEntry, StringComparison.Ordinal))
             {
@@ -490,7 +519,7 @@ public sealed class AuthService
                 if (!string.IsNullOrEmpty(existing))
                 {
                     DevLogger.Log("Auth", "Refresh: 并发请求已完成 Rotation，复用现有 AccessToken");
-                    return existing;
+                    return (existing, RefreshFailureKind.None);
                 }
                 // RefreshToken 已换新但 AccessToken 缺失（异常中间态）：改用新 RefreshToken 继续刷新
                 DevLogger.Log("Auth", "Refresh: RefreshToken 已变化但 AccessToken 缺失，改用新 Token 刷新");
@@ -523,18 +552,20 @@ public sealed class AuthService
                             if (!string.IsNullOrEmpty(existingAccess))
                             {
                                 DevLogger.Log("Auth", "Refresh: 401 但 RefreshToken 已被并发替换，复用现有 AccessToken");
-                                return existingAccess;
+                                return (existingAccess, RefreshFailureKind.None);
                             }
                         }
                         await SoftLogoutAsync(ct);
+                        return (null, RefreshFailureKind.ServerRejected);
                     }
-                    return null;
+                    // 非 401/403：服务端瞬时故障/网关错误，登录态保留，不能按"登录失效"处理
+                    return (null, RefreshFailureKind.ServerError);
                 }
                 var auth = ApiEnvelope.ExtractData<AuthResponseDto>(json, "Auth");
                 if (auth is null || string.IsNullOrEmpty(auth.AccessToken))
                 {
                     DevLogger.Log("Auth", "Refresh fail: 响应缺少 data.accessToken");
-                    return null;
+                    return (null, RefreshFailureKind.ServerError);
                 }
 
                 // Rotation：写入新的 Token 对。
@@ -554,18 +585,33 @@ public sealed class AuthService
                 }
 
                 DevLogger.Log("Auth", "Refresh ok: new AccessToken + RefreshToken saved");
-                return auth.AccessToken;
+                return (auth.AccessToken, RefreshFailureKind.None);
             }
             catch (Exception ex)
             {
-                DevLogger.Log("Auth", "Refresh exception: " + ex.Message);
-                return null;
+                // 记录异常类型 + InnerException 链：仅 Message（如 Android 的 "Connection failure"）
+                // 无法区分 DNS 解析失败 / 连接被拒 / TLS 握手失败 / 超时
+                DevLogger.Log("Auth", "Refresh exception: " + DescribeException(ex));
+                return (null, RefreshFailureKind.NetworkError);
             }
         }
         finally
         {
             _refreshLock.Release();
         }
+    }
+
+    /// <summary>
+    /// 拼接异常类型 + InnerException 链（最多 3 层），用于在日志中定位网络失败的具体原因
+    /// （DNS 解析失败 / 连接被拒 / TLS 握手失败 / 超时），仅记录 Message 无法区分。
+    /// </summary>
+    private static string DescribeException(Exception ex)
+    {
+        var sb = new StringBuilder(ex.GetType().Name + ": " + ex.Message);
+        var depth = 0;
+        for (var inner = ex.InnerException; inner is not null && depth < 3; inner = inner.InnerException, depth++)
+            sb.Append(" <- ").Append(inner.GetType().Name).Append(": ").Append(inner.Message);
+        return sb.ToString();
     }
 
     /// <summary>

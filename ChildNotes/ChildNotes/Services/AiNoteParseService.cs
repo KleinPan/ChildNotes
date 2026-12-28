@@ -237,8 +237,8 @@ note 字段使用规则（重要，避免备注与结构化字段重复）：
                 throw;
             }
             // 其他业务错误（如文本为空等）：降级到本地
-            DevLogger.Log("AiNote", "[AI-LOG] 后端解析业务失败：" + ex.Message, DevLogger.Level.Warn);
-            return (null, "AI 解析请求失败");
+            DevLogger.Log("AiNote", $"[AI-LOG] 后端解析业务失败：{ex.Message}（RefreshFailure={ex.RefreshFailure}）", DevLogger.Level.Warn);
+            return (null, MapServerFailureReason(ex.RefreshFailure));
         }
         catch (Exception ex)
         {
@@ -246,6 +246,19 @@ note 字段使用规则（重要，避免备注与结构化字段重复）：
             return (null, "后端 AI 服务不可达");
         }
     }
+
+    /// <summary>
+    /// 把后端解析失败时的 token 续期失败原因映射为上层 Toast 可读的降级原因：
+    /// 登录类（无 RefreshToken / 服务端 401/403 拒绝）提示重新登录；
+    /// 网络类（DNS/连接/TLS/超时、5xx、未配置地址）提示网络异常，不误导用户去重新登录。
+    /// </summary>
+    private static string MapServerFailureReason(RefreshFailureKind failure) => failure switch
+    {
+        RefreshFailureKind.NoRefreshToken or RefreshFailureKind.ServerRejected => "登录已失效，请重新登录",
+        RefreshFailureKind.NetworkError or RefreshFailureKind.ServerError or RefreshFailureKind.NotConfigured
+            => "网络异常，无法连接服务器",
+        _ => "AI 解析请求失败",
+    };
 
     /// <summary>尝试调用用户配置的本地 LLM；未配置/未启用/失败时 Items 为 null，原因写入 FallbackReason。</summary>
     private async Task<(List<AiNoteParseItem>? Items, string? FallbackReason)> TryLocalLlmAsync(string text, LlmConfig config)
